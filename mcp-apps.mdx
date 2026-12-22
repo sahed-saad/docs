@@ -1,54 +1,183 @@
 ---
-title: "AgentWeb MCP server and tool definitions"
-sidebarTitle: "MCP tools"
-description: "AgentWeb MCP server setup, public discovery files, core web action tools, authentication requirements, and safe execution flow."
+title: "AgentWeb API"
+sidebarTitle: "API"
+description: "The AgentWeb REST surface: read, discover, execute, the site catalogue, usage, agent-native signup, and billing, with the OpenAPI specification as the machine-readable contract."
 ---
 
-AgentWeb exposes website reading, action discovery, account setup, target-site connection, and mapped execution through a remote Streamable HTTP MCP server.
+Base URL for the runtime API: `https://mcp.agentweb.us`. Browse every endpoint in the [API reference](https://www.agentweb.us/api-reference). The same contract is available as raw [OpenAPI JSON](https://www.agentweb.us/openapi.json) for tools and agents.
 
-## Server and public metadata
+Authenticated endpoints take an AgentWeb key in the header:
 
-- MCP endpoint: [https://mcp.agentweb.us/mcp](https://mcp.agentweb.us/mcp)
-- Tool manifest: [/.well-known/mcp/tools.json](https://www.agentweb.us/.well-known/mcp/tools.json)
-- Server card: [/.well-known/mcp/server-card.json](https://www.agentweb.us/.well-known/mcp/server-card.json)
-- OpenAPI: [/openapi.json](https://www.agentweb.us/openapi.json)
-- Full agent reference: [/llms-full.txt](https://www.agentweb.us/llms-full.txt)
+```
+Authorization: Bearer aw_<key>
+```
 
-## Find and run actions
+## Core runtime
 
-`read_page` and `discover` are public. Listing or executing actions requires an AgentWeb `aw_` API key.
+| Endpoint | Auth | What it does |
+|---|---|---|
+| `GET/POST /api/read` | none | Fetch a public URL as clean text, links, forms, and metadata |
+| `GET/POST /api/discover` | none | Learned action-map context for a domain: exact action names and parameter keys |
+| `POST /api/execute` | `aw_` key | **Execute a mapped site action** and get a typed result |
+| `GET /api/sites` | none | Every supported site map, A to Z. Page with `limit` and `cursor`; filter with `q`, `category`, or `letter` |
+| `GET /api/sites/{map_key}` | none | One map with every action's full parameter list. 404 when the map does not exist |
+| `GET /api/usage` | `aw_` key | Spendable balance of the account that pays for the key, the unit and price of one action, the effective plan, and the metering mode |
 
-- `find_actions`: describe a task in plain words and get the supported site and action most likely to accomplish it, with a confidence, the action's params, and a ready `execute` call in `next_step`. Read-only. Call it first when the site or action is not already known.
-- `list_actions`: list supported sites and actions. No arguments returns the paginated catalogue; an exact domain returns that site's full action definitions; any other text searches the catalogue by name.
-- `discover`: return the learned action context for one domain.
-- `execute`: the core capability. Run one mapped action and get structured output plus verification state. One action is charged per completed call; failures are refunded. Also available over REST as `POST /api/execute`.
-- `run`: do a whole task in one call. AgentWeb picks the action, runs the prerequisite reads, fills ids from their results, and runs the final step. Each step bills like `execute`. A task that ends in a write (a sent message, a post, an order) is not confirmed first, so call `run` only for something the user asked for.
-- `read_page`: fetch a public URL as clean text, links, forms, and metadata. A spreadsheet, CSV, or PDF comes back as rows or pages in `document`. Free for an hourly allowance of reads per account (20 by default), then charged like one action.
-- `agentweb_map_status`: check progress on the sites AgentWeb is building for your account.
-- `get_usage`: check the balance of the account that pays and what one completed action costs.
+The two `/api/sites` routes are public: no API key, and any origin may call them from a browser. Answers are cached for about a minute.
 
-`run` answers with a `status`: `done`, `needs_input` (lists the params to add to `inputs`), `choose` (rows to pick from), `uncertain` or `no_match` (use `find_actions` or `list_actions` and `execute` instead), `failed`, or `unavailable`.
+### Execute
 
-## Account and connection tools
+<Info>`execute` is the core of AgentWeb: one action charged per completed call, failed actions refunded, and a receipt on every task.</Info>
 
-- `agentweb_start_claim_link_signup` and `agentweb_poll_claim_link_signup`: preferred one-link AgentWeb account flow.
-- `agentweb_start_api_key_signup` and `agentweb_complete_api_key_signup`: email-code fallback.
-- `agentweb_auth_status`: report whether the session is authenticated and, optionally, whether one provider connection is live.
-- `agentweb_connection_status`, `agentweb_start_connection`, and `agentweb_poll_connection`: check and connect the target-site account an action runs as.
-- `agentweb_disconnect`: delete the stored sign-in session for one provider. Call it only when the user explicitly asks to disconnect. It does not log the user out of the site itself.
-- `agentweb_set_location`: save the user's home city and country for near-me, store, and delivery tasks.
-- `agentweb_invite_member`: invite a colleague to the user's workspace by email. Only a workspace owner or admin can invite, and only the owner can invite an admin.
-- `agentweb_identify` and `agentweb_feedback`: register an email for follow-up, and send feedback, bug reports, or a rating.
 
-## Billing
+`POST /api/execute` runs one of the verified actions AgentWeb has learned for a supported domain. Get exact action names and parameter keys from `/api/discover` or `/api/sites/{map_key}` first.
 
-- `agentweb_create_checkout_session`: hands the signed-in customer a link to add credits to their workspace balance. It never charges anything itself. New accounts start with 1,000 free actions, then $0.10 per completed action. For premium sites and larger volumes, [book a call](https://cal.com/andreym/agentweb-discovery). Agent-held API keys cannot complete checkout.
+```json
+{
+  "domain": "asos.com",
+  "action": "search_products",
+  "params": { "query": "black linen shirt" }
+}
+```
 
-## Action execution flow
+The action result (data and billing trimmed):
 
-1. Use the claim-link flow and reconnect with the returned `aw_` key (only the signup tools and `agentweb_auth_status` work unauthenticated).
-2. Call `find_actions` with the task, or `list_actions` with the exact domain, and select one supported action.
-3. Connect the required target-site account, if any.
-4. Confirm consequential inputs, call `execute` once, and report the returned state.
+```json
+{
+  "success": true,
+  "domain": "asos.com",
+  "action": "search_products",
+  "data": {
+    "kind": "json",
+    "value": [
+      {
+        "query": "black linen shirt",
+        "total": 453,
+        "products": [
+          {
+            "product_id": 205454911,
+            "name": "South Beach linen blend beach shirt in black",
+            "brand": "South Beach",
+            "colour": "Black",
+            "price": 24,
+            "was_price": null,
+            "on_sale": false,
+            "url": "https://www.asos.com/south-beach/south-beach-linen-blend-beach-shirt-in-black/prd/205454911"
+          }
+        ]
+      }
+    ]
+  },
+  "duration_ms": 1748,
+  "map_version": "1.0.1",
+  "source_url": "https://www.asos.com/search/?q=black%20linen%20shirt",
+  "billing": {
+    "billing_status": "metered",
+    "receipt_id": "awr_767ddbad68fdaf0ed320918b",
+    "policy": "The balance is charged only on a verified completion; failed actions are refunded."
+  }
+}
+```
 
-The manifest is the current machine-readable source for tool names, input schemas, and authentication requirements. Integrations should inspect it rather than hard-coding an assumed catalog.
+A real failed result (unknown action; note that nothing is charged and the `trace_id`):
+
+```json
+{
+  "success": false,
+  "domain": "asos.com",
+  "action": "nonexistent_action",
+  "data": null,
+  "error": {
+    "code": "ACTION_NOT_FOUND",
+    "message": "Action \"nonexistent_action\" not found on asos.com. Available actions: search_products, list_category_products, search_suggestions, get_product, get_cart, add_to_cart, update_cart_item, remove_cart_item, start_checkout, update_delivery_address, update_delivery_option, get_checkout."
+  },
+  "duration_ms": 0,
+  "map_version": "1.0.1",
+  "trace_id": "tr_bf2a115805ca",
+  "billing": {
+    "charged": 0,
+    "billing_status": "metered",
+    "receipt_id": "awr_af2a93fed16337544eb9e1bc",
+    "policy": "The balance is charged only on a verified completion; failed actions are refunded."
+  }
+}
+```
+
+The full `billing` block also carries `charge_unit` (`credit` or `cent`, the unit that `charged`, `balance_remaining`, and `action_price` are in), `charged_usd`, and `balance_usd`. `credits_charged` is an alias of `charged`, kept until 2027-01-07.
+
+The complete `error.code` enum, with the HTTP status the REST lane returns:
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| `INVALID_PARAMS` | 400 | A param is missing or malformed; the message names it |
+| `KEY_REVOKED` | 401 | The key or connection behind the call was revoked; not run |
+| `INSUFFICIENT_CREDITS` | 402 | Not enough balance; `error.credits` carries the top-up link |
+| `PAYMENT_DECLINED` | 402 | A checkout step declined before placing the order; the human must confirm again |
+| `BILLING_ACCOUNT_RESTRICTED` | 403 | Account barred from billed actions |
+| `USAGE_CAP_EXCEEDED` | 403 | A per-user usage cap leaves no room for this action; not run |
+| `KEY_ORG_SEAT_REQUIRED` | 403 | The key bills an organisation the caller no longer holds a seat in; not run |
+| `KEY_SCOPE_BLOCKED` | 403 | The API key's access does not include this write; not run |
+| `AUTH_REQUIRED` | 403 | Target-site connection needed; `error.auth` describes which |
+| `AUTH_MISCONFIGURED` | 403 | The stored connection is broken; reconnect |
+| `MAP_NOT_FOUND` / `ACTION_NOT_FOUND` | 404 | Domain not mapped / action not in the map (message lists available actions) |
+| `ACTION_UNAVAILABLE` | 410 | The site no longer serves this action; do not retry. The message names the actions that still work |
+| `PARAM_UNRESOLVED` | 422 | A name passed for an id param could not be resolved to one id; `error.resolve` carries the candidates |
+| `RATE_LIMITED` | 429 | Slow down and retry after the window |
+| `PAYMENT_NOT_SUPPORTED` | 501 | Terminal payment step not built for this merchant; nothing was charged |
+| `UPSTREAM_ERROR` / `UPSTREAM_APP_ERROR` / `PARSE_ERROR` / `PAGE_CHANGED` / `CURATED_MAP_STALE` | 502 | The target site failed or changed (including 2xx transport whose payload reports failure) |
+| `BILLING_UNAVAILABLE` | 503 | Ledger could not document the call, so it was not run; nothing charged |
+| `TIMEOUT` | 504 | The mapped call timed out |
+
+No failure is charged, and each sets `trace_id`, a 7-day redacted trace you can quote in a support request. Over MCP the envelope above is returned directly; over REST, success wraps it as `{ "ok": true, "result": { ... }, "billing": { ... } }` and failure as `{ "ok": false, "error": { ... }, "trace_id": "...", "support_id": "awr_..." }` with the HTTP status from the table. Delegation codes for org workspaces (`MEMBER_NOT_LINKED`, `APPROVAL_PENDING`, `DELEGATION_DENIED`) carry `error.delegation`.
+
+`billing.receipt_id` is the support receipt for the action. For actions where step success can diverge from job completion (checkouts, payments), the response adds an `outcome` object: `status` of `complete` (with `proof` such as an order ref), `partial` (with the exact `missing_step` and whether it is `safe_to_retry`), or `unavailable`.
+
+- One action is charged per completed call; **failed actions are refunded**.
+- Send an `Idempotency-Key` header (or an `idempotency_key` body field) on retries. The same key maps to the same billing task, so a retried call is never charged twice.
+- Treat the returned result, `outcome`, or structured failure as the source of truth; never infer completion from an accepted request.
+
+## Rate limits
+
+Requests are counted per account in hourly windows, and the allowance depends on the plan: 2,500 requests an hour on pay as you go, and 100,000 an hour on enterprise. Over the allowance, a request is answered with HTTP 429, a `Retry-After` header, and a body like this:
+
+```json
+{
+  "error": "rate_limited",
+  "message": "Rate limit exceeded. Max 2500 requests per hour.",
+  "limit": 2500,
+  "retry_after_seconds": 1260
+}
+```
+
+Page reads have their own free allowance: 20 an hour per account by default, after which a read is charged like one action. The `billing` block on each read says which applied.
+
+## Agent-native signup
+
+| Endpoint | What it does |
+|---|---|
+| `POST /agent/identity` | Start one-link onboarding: returns a `device_code` and verification URI to show the human |
+| `POST /oauth2/token` | Exchange a connected `device_code` for an `aw_` key (pending devices return `authorization_pending`) |
+| `POST /api/register` | Email-code fallback: sends a verification code, returns a `deviceId` |
+| `POST /api/verify` | Verify the email code and receive the `aw_` key plus MCP setup command |
+
+## Billing (www.agentweb.us)
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/billing/account` | The authenticated customer's plan, credits, and action receipts |
+| `GET /api/billing/catalog` | The active public billing catalog |
+| `POST /api/billing/create-checkout-session` | Hosted checkout handoff |
+| `POST /api/billing/customer-portal` | Hosted billing portal session for the signed-in customer |
+| `GET/PUT /api/billing/auto-topup` | Read or save auto top-up settings (when the balance refills, to what amount, under which monthly cap) |
+| `POST /api/billing/refund` | Request an audited refund for one payment; only entirely unspent top-ups are automated |
+| `POST /api/billing/webhook` | Signed billing webhook receiver |
+
+Apart from the public catalog and the webhook, these take the customer's signed-in web session, never an `aw_` key.
+
+## Discovery surfaces
+
+- [`/.well-known/mcp/tools.json`](https://mcp.agentweb.us/.well-known/mcp/tools.json) — public MCP tool manifest
+- [`/.well-known/action-catalog.json`](https://www.agentweb.us/.well-known/action-catalog.json) — allowed and disallowed action families
+- [`/.well-known/sandbox.json`](https://www.agentweb.us/.well-known/sandbox.json) — sandbox limits
+- [`/openapi.json`](https://www.agentweb.us/openapi.json) — this API, fully specified
+- [`/api-reference`](https://www.agentweb.us/api-reference) — the same specification rendered for reading
